@@ -1,9 +1,9 @@
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.exc import IntegrityError
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime
 import os
-from config import MUSEUM_EMAIL, MUSEUM_EMAIL_PASSWORD
 
 
 
@@ -124,6 +124,7 @@ def log_action(user_id, action, details=None):
         db.session.commit()
     except Exception:
         db.session.rollback()
+
 
 @app.route("/")
 def home():
@@ -268,22 +269,25 @@ def register():
             flash("Email already registered.")
             return redirect(url_for("register"))
         
-        # Create and save new user
-        hashed_password = generate_password_hash(password)
-        new_user = User(username=username, email=email, password=hashed_password)
-        
+        new_user = User(
+            username=username,
+            email=email,
+            password=generate_password_hash(password),
+        )
         try:
             db.session.add(new_user)
             db.session.commit()
-            log_action(new_user.id, "register", f"User registered: {new_user.username}")
-            flash("Account created successfully. Please log in.")
-            return redirect(url_for("login_view"))
-        except Exception as e:
+        except IntegrityError:
             db.session.rollback()
             flash("An error occurred during registration.")
             return redirect(url_for("register"))
-    
+
+        log_action(new_user.id, "register", f"User registered: {new_user.username}")
+        flash("Account created successfully. Please log in.")
+        return redirect(url_for("login_view"))
+
     return render_template("register.html")
+
 
 @app.route("/login", methods=["GET", "POST"])
 def login_view():

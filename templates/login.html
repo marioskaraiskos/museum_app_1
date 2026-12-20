@@ -7,12 +7,17 @@
     <label>Username</label>
     <input type="text" name="username" required>
 
-    <label>Password</label>
-    <input type="password" name="password" required>
+    <label for="login-password">Password</label>
+    <div class="password-field">
+        <input id="login-password" type="password" name="password" required>
+        <button type="button" class="password-toggle" data-target="login-password"
+                aria-label="Show password">Show</button>
+    </div>
 
     <button type="submit">Login</button>
 </form>
 
 <p>Don't have an account? <a href="/register">Register</a></p>
 
+<script src="{{ url_for('static', filename='js/password-toggle.js') }}"></script>
 {% endblock %}
