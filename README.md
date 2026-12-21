@@ -72,6 +72,27 @@ pip install -r requirements.txt
 python app.py
 ```
 
+#### Email Verification Configuration
+
+Set these environment variables before registering users:
+
+- `MAIL_USERNAME`: Gmail account used to send verification emails
+- `MAIL_PASSWORD`: Gmail app password
+- `SECRET_KEY`: a long random secret used to sign verification links
+- `APP_BASE_URL`: the public application URL, such as `https://your-app.onrender.com`
+
+The verification email is sent from `marioskaraiskosbusiness@gmail.com`.
+
+To set the official admin password without using a shell:
+
+1. In Render, open the web service and go to **Environment**.
+2. Add `ADMIN_PASSWORD` with a password of at least 12 characters.
+3. Save the environment variable and redeploy or restart the service.
+
+The app sets the `marioskaraiskos` password from this environment variable during
+startup. Remove `ADMIN_PASSWORD` after the password is set if you do not want it
+to reset the password on every restart.
+
 #### 5️⃣ Access the Application
 
 Open your browser and navigate to:

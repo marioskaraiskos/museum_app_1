@@ -1,19 +1,51 @@
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func
 from werkzeug.security import generate_password_hash, check_password_hash
-from datetime import datetime
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 import os
+import secrets
+import smtplib
+import ssl
 
 
 
 app = Flask(__name__)
-app.secret_key = "replace-with-a-secure-random-key"
+app.secret_key = os.environ.get("SECRET_KEY", "development-only-secret-key")
+if os.environ.get("RENDER") and not os.environ.get("SECRET_KEY"):
+    raise RuntimeError("SECRET_KEY must be set in the Render environment.")
 
 # Database configuration
 db_path = os.path.join(os.path.dirname(__file__), 'museum_app.db')
 app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{db_path}'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['SESSION_COOKIE_SECURE'] = bool(os.environ.get("RENDER"))
+
+OFFICIAL_ADMIN_EMAIL = "marioskaraiskosbusiness@gmail.com"
+app.config["MAIL_SERVER"] = os.environ.get("MAIL_SERVER", "smtp.gmail.com")
+app.config["MAIL_PORT"] = int(os.environ.get("MAIL_PORT", "587"))
+app.config["MAIL_USERNAME"] = os.environ.get("MAIL_USERNAME")
+app.config["MAIL_PASSWORD"] = os.environ.get("MAIL_PASSWORD")
+app.config["MAIL_USE_TLS"] = os.environ.get("MAIL_USE_TLS", "true").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+app.config["MAIL_USE_SSL"] = os.environ.get("MAIL_USE_SSL", "false").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
+verification_serializer = URLSafeTimedSerializer(
+    app.secret_key,
+    salt="museum-email-verification",
+)
 
 db = SQLAlchemy(app)
 
@@ -29,6 +61,16 @@ class User(db.Model):
 
     def __repr__(self):
         return f'<User {self.username}>'
+
+
+class PendingRegistration(db.Model):
+    __tablename__ = "pending_registrations"
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(255), unique=True, nullable=False)
+    email = db.Column(db.String(255), unique=True, nullable=False)
+    password = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.now)
+    expires_at = db.Column(db.DateTime, nullable=False)
 
 
 # News model
@@ -124,6 +166,100 @@ def log_action(user_id, action, details=None):
         db.session.commit()
     except Exception:
         db.session.rollback()
+
+
+def initialize_database():
+    db.create_all()
+
+    PendingRegistration.query.filter(
+        PendingRegistration.expires_at < datetime.now()
+    ).delete(synchronize_session=False)
+
+    User.query.filter(
+        User.is_admin.is_(True),
+        func.lower(User.email) != OFFICIAL_ADMIN_EMAIL,
+    ).update({"is_admin": False}, synchronize_session=False)
+
+    official_admin = User.query.filter(
+        func.lower(User.email) == OFFICIAL_ADMIN_EMAIL
+    ).first()
+    admin_password = os.environ.get("ADMIN_PASSWORD")
+    if admin_password and len(admin_password) < 12:
+        raise RuntimeError("ADMIN_PASSWORD must be at least 12 characters.")
+
+    if official_admin:
+        official_admin.username = "marioskaraiskos"
+        official_admin.email = OFFICIAL_ADMIN_EMAIL
+        official_admin.is_admin = True
+        if admin_password:
+            official_admin.password = generate_password_hash(admin_password)
+    else:
+        official_admin = User.query.filter(
+            func.lower(User.username) == "marioskaraiskos"
+        ).first()
+        if official_admin:
+            official_admin.email = OFFICIAL_ADMIN_EMAIL
+            official_admin.is_admin = True
+            if admin_password:
+                official_admin.password = generate_password_hash(admin_password)
+        else:
+            official_admin = User(
+                username="marioskaraiskos",
+                email=OFFICIAL_ADMIN_EMAIL,
+                password=generate_password_hash(
+                    admin_password or secrets.token_urlsafe(48)
+                ),
+                is_admin=True,
+            )
+            db.session.add(official_admin)
+
+    db.session.commit()
+
+
+def send_verification_email(recipient, username, verification_url):
+    mail_username = app.config["MAIL_USERNAME"]
+    mail_password = app.config["MAIL_PASSWORD"]
+    if not mail_username or not mail_password:
+        raise RuntimeError("MAIL_USERNAME and MAIL_PASSWORD must be configured.")
+
+    message = EmailMessage()
+    message["Subject"] = "Verify your Museum account email"
+    message["From"] = OFFICIAL_ADMIN_EMAIL
+    message["To"] = recipient
+    message.set_content(
+        f"Hello {username},\n\n"
+        "Verify your email address to finish registering for the Museum application:\n"
+        f"{verification_url}\n\n"
+        "This link expires in 24 hours.\n\n"
+        f"Sent by {OFFICIAL_ADMIN_EMAIL}"
+    )
+
+    context = ssl.create_default_context()
+    if app.config["MAIL_USE_SSL"]:
+        server = smtplib.SMTP_SSL(
+            app.config["MAIL_SERVER"],
+            app.config["MAIL_PORT"],
+            context=context,
+        )
+    else:
+        server = smtplib.SMTP(
+            app.config["MAIL_SERVER"],
+            app.config["MAIL_PORT"],
+        )
+
+    with server:
+        if app.config["MAIL_USE_TLS"] and not app.config["MAIL_USE_SSL"]:
+            server.starttls(context=context)
+        server.login(mail_username, mail_password)
+        server.send_message(message)
+
+
+def build_verification_url(token):
+    base_url = os.environ.get("APP_BASE_URL")
+    path = url_for("verify_email", token=token)
+    if base_url:
+        return f"{base_url.rstrip('/')}{path}"
+    return url_for("verify_email", token=token, _external=True)
 
 
 @app.route("/")
@@ -244,7 +380,7 @@ def contact():
 def register():
     if request.method == "POST":
         username = request.form.get("username")
-        email = request.form.get("email")
+        email = request.form.get("email", "").strip().lower()
         password = request.form.get("password")
         confirm_password = request.form.get("confirm_password")
         
@@ -256,37 +392,127 @@ def register():
         if password != confirm_password:
             flash("Passwords do not match.")
             return redirect(url_for("register"))
+
+        if len(password) < 12:
+            flash("Password must be at least 12 characters.")
+            return redirect(url_for("register"))
+
+        if email == OFFICIAL_ADMIN_EMAIL:
+            flash("This email address is reserved for the official admin.")
+            return redirect(url_for("register"))
         
         # Check if username already exists
-        existing_user = User.query.filter_by(username=username).first()
+        existing_user = User.query.filter(
+            func.lower(User.username) == username.lower()
+        ).first()
         if existing_user:
             flash("Username already taken.")
             return redirect(url_for("register"))
         
         # Check if email already exists
-        existing_email = User.query.filter_by(email=email).first()
+        existing_email = User.query.filter(
+            func.lower(User.email) == email
+        ).first()
         if existing_email:
             flash("Email already registered.")
             return redirect(url_for("register"))
         
-        new_user = User(
+        pending = PendingRegistration(
             username=username,
             email=email,
             password=generate_password_hash(password),
+            expires_at=datetime.now() + timedelta(hours=24),
         )
         try:
-            db.session.add(new_user)
+            old_pending = PendingRegistration.query.filter(
+                (func.lower(PendingRegistration.email) == email)
+                | (func.lower(PendingRegistration.username) == username.lower())
+            ).all()
+            for old_registration in old_pending:
+                db.session.delete(old_registration)
+            db.session.add(pending)
+            db.session.flush()
+            token = verification_serializer.dumps(
+                {"pending_id": pending.id, "email": pending.email}
+            )
+            send_verification_email(
+                pending.email,
+                pending.username,
+                build_verification_url(token),
+            )
             db.session.commit()
-        except IntegrityError:
+        except (IntegrityError, RuntimeError, smtplib.SMTPException, OSError):
             db.session.rollback()
-            flash("An error occurred during registration.")
+            app.logger.exception("Could not send email verification.")
+            flash("Could not send the verification email. Please try again later.")
             return redirect(url_for("register"))
 
-        log_action(new_user.id, "register", f"User registered: {new_user.username}")
-        flash("Account created successfully. Please log in.")
+        flash("Check your email and use the verification link to finish registration.")
         return redirect(url_for("login_view"))
 
     return render_template("register.html")
+
+
+@app.route("/verify-email/<token>")
+def verify_email(token):
+    try:
+        data = verification_serializer.loads(token, max_age=86400)
+    except SignatureExpired:
+        flash("The verification link has expired. Please register again.")
+        return redirect(url_for("register"))
+    except BadSignature:
+        flash("The verification link is invalid.")
+        return redirect(url_for("register"))
+
+    pending_id = data.get("pending_id")
+    token_email = data.get("email")
+    pending = db.session.get(PendingRegistration, pending_id)
+    if not pending or pending.email != token_email:
+        flash("The verification link is invalid.")
+        return redirect(url_for("register"))
+
+    if pending.expires_at < datetime.now():
+        db.session.delete(pending)
+        db.session.commit()
+        flash("The verification link has expired. Please register again.")
+        return redirect(url_for("register"))
+
+    if pending.email == OFFICIAL_ADMIN_EMAIL:
+        db.session.delete(pending)
+        db.session.commit()
+        flash("This email address is reserved for the official admin.")
+        return redirect(url_for("register"))
+
+    existing_username = User.query.filter(
+        func.lower(User.username) == pending.username.lower()
+    ).first()
+    existing_email = User.query.filter(
+        func.lower(User.email) == pending.email
+    ).first()
+    if existing_username or existing_email:
+        db.session.delete(pending)
+        db.session.commit()
+        flash("That username or email address is already registered.")
+        return redirect(url_for("login_view"))
+
+    try:
+        user = User(
+            username=pending.username,
+            email=pending.email,
+            password=pending.password,
+            is_admin=False,
+        )
+        db.session.add(user)
+        db.session.delete(pending)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        flash("Could not finish registration. Please try again.")
+        return redirect(url_for("register"))
+
+    log_action(user.id, "register", f"User registered: {user.username}")
+    flash("Email verified. Your account has been created. Please log in.")
+    return redirect(url_for("login_view"))
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -363,7 +589,15 @@ def book_event(event_id):
 
 # Admin helper function
 def is_admin():
-    return session.get("is_admin", False) and session.get("user_id")
+    user_id = session.get("user_id")
+    if not user_id:
+        return False
+    user = db.session.get(User, user_id)
+    return bool(
+        user
+        and user.is_admin
+        and user.email.lower() == OFFICIAL_ADMIN_EMAIL
+    )
 
 
 # Admin Dashboard
@@ -797,9 +1031,9 @@ def admin_delete_booking(booking_id):
     return redirect(url_for("admin_bookings"))
 
 
-if __name__ == "__main__":
-    with app.app_context():
-        db.create_all()
+with app.app_context():
+    initialize_database()
 
+if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    app.run(host="0.0.0.0", port=port, debug=False)
