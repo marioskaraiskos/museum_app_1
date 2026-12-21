@@ -25,7 +25,7 @@ def create_admin():
         if not password:
             password = getpass.getpass("Official admin password: ")
         if len(password) < 12:
-            print("❌ ADMIN_PASSWORD must be at least 12 characters.")
+            print("ERROR: ADMIN_PASSWORD must be at least 12 characters.")
             return
 
         admin_user = User.query.filter_by(email=OFFICIAL_ADMIN_EMAIL).first()
@@ -34,7 +34,7 @@ def create_admin():
             admin_user.password = generate_password_hash(password)
             admin_user.is_admin = True
             db.session.commit()
-            print("✅ Official admin password updated.")
+            print("OK: Official admin password updated.")
             return
 
         admin_user = User(
@@ -47,12 +47,12 @@ def create_admin():
         try:
             db.session.add(admin_user)
             db.session.commit()
-            print("✅ Official admin created.")
+            print("OK: Official admin created.")
             print("   Username: marioskaraiskos")
             print(f"   Email: {OFFICIAL_ADMIN_EMAIL}")
         except Exception as e:
             db.session.rollback()
-            print(f"❌ Error creating admin user: {e}")
+            print(f"ERROR: Error creating admin user: {e}")
 
 if __name__ == "__main__":
     create_admin()
