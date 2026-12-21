@@ -4,12 +4,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime, timedelta
-from email.message import EmailMessage
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 import os
 import secrets
-import smtplib
-import ssl
+import requests
 
 
 
@@ -27,19 +25,10 @@ app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = bool(os.environ.get("RENDER"))
 
 OFFICIAL_ADMIN_EMAIL = "marioskaraiskosbusiness@gmail.com"
-app.config["MAIL_SERVER"] = os.environ.get("MAIL_SERVER", "smtp.gmail.com")
-app.config["MAIL_PORT"] = int(os.environ.get("MAIL_PORT", "587"))
-app.config["MAIL_USERNAME"] = os.environ.get("MAIL_USERNAME")
-app.config["MAIL_PASSWORD"] = os.environ.get("MAIL_PASSWORD")
-app.config["MAIL_USE_TLS"] = os.environ.get("MAIL_USE_TLS", "true").lower() in (
-    "1",
-    "true",
-    "yes",
-)
-app.config["MAIL_USE_SSL"] = os.environ.get("MAIL_USE_SSL", "false").lower() in (
-    "1",
-    "true",
-    "yes",
+app.config["SENDGRID_API_KEY"] = os.environ.get("SENDGRID_API_KEY")
+app.config["MAIL_FROM_EMAIL"] = os.environ.get(
+    "MAIL_FROM_EMAIL",
+    "museum.app.official@gmail.com",
 )
 
 verification_serializer = URLSafeTimedSerializer(
@@ -217,41 +206,38 @@ def initialize_database():
 
 
 def send_verification_email(recipient, username, verification_url):
-    mail_username = app.config["MAIL_USERNAME"]
-    mail_password = app.config["MAIL_PASSWORD"]
-    if not mail_username or not mail_password:
-        raise RuntimeError("MAIL_USERNAME and MAIL_PASSWORD must be configured.")
+    api_key = app.config["SENDGRID_API_KEY"]
+    if not api_key:
+        raise RuntimeError("SENDGRID_API_KEY must be configured.")
 
-    message = EmailMessage()
-    message["Subject"] = "Verify your Museum account email"
-    message["From"] = OFFICIAL_ADMIN_EMAIL
-    message["To"] = recipient
-    message.set_content(
-        f"Hello {username},\n\n"
-        "Verify your email address to finish registering for the Museum application:\n"
-        f"{verification_url}\n\n"
-        "This link expires in 24 hours.\n\n"
-        f"Sent by {OFFICIAL_ADMIN_EMAIL}"
+    sender = app.config["MAIL_FROM_EMAIL"]
+    response = requests.post(
+        "https://api.sendgrid.com/v3/mail/send",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "personalizations": [{"to": [{"email": recipient}]}],
+            "from": {"email": sender},
+            "subject": "Verify your Museum account email",
+            "content": [
+                {
+                    "type": "text/plain",
+                    "value": (
+                        f"Hello {username},\n\n"
+                        "Verify your email address to finish registering for "
+                        "the Museum application:\n"
+                        f"{verification_url}\n\n"
+                        "This link expires in 24 hours.\n\n"
+                        f"Sent by {sender}"
+                    ),
+                }
+            ],
+        },
+        timeout=10,
     )
-
-    context = ssl.create_default_context()
-    if app.config["MAIL_USE_SSL"]:
-        server = smtplib.SMTP_SSL(
-            app.config["MAIL_SERVER"],
-            app.config["MAIL_PORT"],
-            context=context,
-        )
-    else:
-        server = smtplib.SMTP(
-            app.config["MAIL_SERVER"],
-            app.config["MAIL_PORT"],
-        )
-
-    with server:
-        if app.config["MAIL_USE_TLS"] and not app.config["MAIL_USE_SSL"]:
-            server.starttls(context=context)
-        server.login(mail_username, mail_password)
-        server.send_message(message)
+    response.raise_for_status()
 
 
 def build_verification_url(token):
@@ -441,7 +427,7 @@ def register():
                 build_verification_url(token),
             )
             db.session.commit()
-        except (IntegrityError, RuntimeError, smtplib.SMTPException, OSError):
+        except (IntegrityError, RuntimeError, requests.RequestException):
             db.session.rollback()
             app.logger.exception("Could not send email verification.")
             flash("Could not send the verification email. Please try again later.")

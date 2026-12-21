@@ -76,12 +76,12 @@ python app.py
 
 Set these environment variables before registering users:
 
-- `MAIL_USERNAME`: Gmail account used to send verification emails
-- `MAIL_PASSWORD`: Gmail app password
+- `SENDGRID_API_KEY`: SendGrid API key with permission to send mail
+- `MAIL_FROM_EMAIL`: verified SendGrid sender address
 - `SECRET_KEY`: a long random secret used to sign verification links
 - `APP_BASE_URL`: the public application URL, such as `https://your-app.onrender.com`
 
-The verification email is sent from `marioskaraiskosbusiness@gmail.com`.
+The verification email is sent from `museum.app.official@gmail.com`.
 
 To set the official admin password without using a shell:
 
