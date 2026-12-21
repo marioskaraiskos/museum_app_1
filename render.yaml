@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: museum-app-1
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: museum-app-db
+          property: connectionString
+
+databases:
+  - name: museum-app-db
+    plan: free
