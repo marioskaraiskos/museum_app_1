@@ -4,32 +4,18 @@ from sqlalchemy.exc import IntegrityError
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime
 import os
-import secrets
-from sqlalchemy import inspect, text
 
 
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY")
-if not app.secret_key:
-    if os.environ.get("RENDER"):
-        raise RuntimeError("SECRET_KEY must be set in the Render environment.")
-    app.secret_key = "development-only-secret-key"
+app.secret_key = "replace-with-a-secure-random-key"
 
 # Database configuration
 db_path = os.path.join(os.path.dirname(__file__), 'museum_app.db')
-database_url = os.environ.get("DATABASE_URL", f"sqlite:///{db_path}")
-if database_url.startswith("postgres://"):
-    database_url = database_url.replace("postgres://", "postgresql://", 1)
-app.config['SQLALCHEMY_DATABASE_URI'] = database_url
+app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{db_path}'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-app.config['SESSION_COOKIE_HTTPONLY'] = True
-app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
-app.config['SESSION_COOKIE_SECURE'] = bool(os.environ.get("RENDER"))
 
 db = SQLAlchemy(app)
-
-OFFICIAL_ADMIN_EMAIL = "marioskaraiskosbusiness@gmail.com"
 
 # User model
 class User(db.Model):
@@ -39,10 +25,6 @@ class User(db.Model):
     email = db.Column(db.String(255), unique=True, nullable=False)
     password = db.Column(db.String(255), nullable=False)
     is_admin = db.Column(db.Boolean, default=False)
-    admin_request_status = db.Column(db.String(20), nullable=True)
-    admin_requested_at = db.Column(db.DateTime, nullable=True)
-    admin_decided_at = db.Column(db.DateTime, nullable=True)
-    admin_approved_by = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.now)
 
     def __repr__(self):
@@ -142,47 +124,6 @@ def log_action(user_id, action, details=None):
         db.session.commit()
     except Exception:
         db.session.rollback()
-
-
-def initialize_database():
-    db.create_all()
-    inspector = inspect(db.engine)
-    columns = {column["name"] for column in inspector.get_columns("users")}
-    column_definitions = {
-        "admin_request_status": "VARCHAR(20)",
-        "admin_requested_at": "TIMESTAMP",
-        "admin_decided_at": "TIMESTAMP",
-        "admin_approved_by": "INTEGER",
-    }
-    for column_name, column_type in column_definitions.items():
-        if column_name not in columns:
-            db.session.execute(
-                text(f"ALTER TABLE users ADD COLUMN {column_name} {column_type}")
-            )
-    db.session.commit()
-
-
-def generate_csrf_token():
-    token = session.get("_csrf_token")
-    if not token:
-        token = secrets.token_urlsafe(32)
-        session["_csrf_token"] = token
-    return token
-
-
-def validate_csrf_token():
-    return (
-        request.form.get("csrf_token")
-        and secrets.compare_digest(
-            request.form["csrf_token"],
-            session.get("_csrf_token", ""),
-        )
-    )
-
-
-@app.context_processor
-def inject_csrf_token():
-    return {"csrf_token": generate_csrf_token()}
 
 
 @app.route("/")
@@ -306,7 +247,6 @@ def register():
         email = request.form.get("email")
         password = request.form.get("password")
         confirm_password = request.form.get("confirm_password")
-        request_admin = request.form.get("request_admin") == "on"
         
         # Validate form
         if not username or not email or not password or not confirm_password:
@@ -315,10 +255,6 @@ def register():
         
         if password != confirm_password:
             flash("Passwords do not match.")
-            return redirect(url_for("register"))
-
-        if len(password) < 12:
-            flash("Password must be at least 12 characters.")
             return redirect(url_for("register"))
         
         # Check if username already exists
@@ -337,8 +273,6 @@ def register():
             username=username,
             email=email,
             password=generate_password_hash(password),
-            admin_request_status="pending" if request_admin else None,
-            admin_requested_at=datetime.now() if request_admin else None,
         )
         try:
             db.session.add(new_user)
@@ -348,15 +282,8 @@ def register():
             flash("An error occurred during registration.")
             return redirect(url_for("register"))
 
-        log_action(
-            new_user.id,
-            "admin_request" if request_admin else "register",
-            f"User registered: {new_user.username}",
-        )
-        if request_admin:
-            flash("Admin request submitted. The official admin must approve it.")
-        else:
-            flash("Account created successfully. Please log in.")
+        log_action(new_user.id, "register", f"User registered: {new_user.username}")
+        flash("Account created successfully. Please log in.")
         return redirect(url_for("login_view"))
 
     return render_template("register.html")
@@ -436,23 +363,7 @@ def book_event(event_id):
 
 # Admin helper function
 def is_admin():
-    user_id = session.get("user_id")
-    if not user_id:
-        return False
-    user = db.session.get(User, user_id)
-    return bool(user and user.is_admin)
-
-
-def is_official_admin():
-    user_id = session.get("user_id")
-    if not user_id:
-        return False
-    user = db.session.get(User, user_id)
-    return bool(
-        user
-        and user.is_admin
-        and user.email.lower() == OFFICIAL_ADMIN_EMAIL
-    )
+    return session.get("is_admin", False) and session.get("user_id")
 
 
 # Admin Dashboard
@@ -484,72 +395,8 @@ def admin_users():
         flash("You do not have permission to access this page.")
         return redirect(url_for("home"))
     
-    users = User.query.order_by(User.created_at.desc()).all()
-    pending_requests = []
-    if is_official_admin():
-        pending_requests = User.query.filter_by(
-            admin_request_status="pending"
-        ).order_by(User.admin_requested_at.asc()).all()
-    return render_template(
-        "admin/users.html",
-        users=users,
-        pending_requests=pending_requests,
-    )
-
-
-@app.route("/admin/users/approve/<int:user_id>", methods=["POST"])
-def admin_approve_user(user_id):
-    if not is_official_admin():
-        flash("Only the official admin can approve administrator requests.")
-        return redirect(url_for("home"))
-    if not validate_csrf_token():
-        flash("Your session expired. Please try again.")
-        return redirect(url_for("admin_users"))
-
-    user = db.session.get(User, user_id)
-    if not user or user.admin_request_status != "pending":
-        flash("No pending administrator request found.")
-        return redirect(url_for("admin_users"))
-
-    user.is_admin = True
-    user.admin_request_status = "approved"
-    user.admin_decided_at = datetime.now()
-    user.admin_approved_by = session["user_id"]
-    db.session.commit()
-    log_action(
-        session["user_id"],
-        "admin_approve",
-        f"Approved administrator request for user id={user.id}",
-    )
-    flash(f"Administrator access approved for '{user.username}'.")
-    return redirect(url_for("admin_users"))
-
-
-@app.route("/admin/users/reject/<int:user_id>", methods=["POST"])
-def admin_reject_user(user_id):
-    if not is_official_admin():
-        flash("Only the official admin can reject administrator requests.")
-        return redirect(url_for("home"))
-    if not validate_csrf_token():
-        flash("Your session expired. Please try again.")
-        return redirect(url_for("admin_users"))
-
-    user = db.session.get(User, user_id)
-    if not user or user.admin_request_status != "pending":
-        flash("No pending administrator request found.")
-        return redirect(url_for("admin_users"))
-
-    user.admin_request_status = "rejected"
-    user.admin_decided_at = datetime.now()
-    user.admin_approved_by = session["user_id"]
-    db.session.commit()
-    log_action(
-        session["user_id"],
-        "admin_reject",
-        f"Rejected administrator request for user id={user.id}",
-    )
-    flash(f"Administrator request rejected for '{user.username}'.")
-    return redirect(url_for("admin_users"))
+    users = User.query.all()
+    return render_template("admin/users.html", users=users)
 
 
 @app.route("/admin/users/delete/<int:user_id>", methods=["POST"])
@@ -950,9 +797,9 @@ def admin_delete_booking(booking_id):
     return redirect(url_for("admin_bookings"))
 
 
-with app.app_context():
-    initialize_database()
-
 if __name__ == "__main__":
+    with app.app_context():
+        db.create_all()
+
     port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=False)
+    app.run(host="0.0.0.0", port=port, debug=True)

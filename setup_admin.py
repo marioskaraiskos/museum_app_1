@@ -4,7 +4,6 @@ Admin User Setup Script
 This script creates an initial admin user in the museum app database.
 """
 
-import getpass
 import os
 import sys
 from werkzeug.security import generate_password_hash
@@ -21,35 +20,28 @@ def create_admin():
         # Create all tables first
         db.create_all()
         
-        official_email = "marioskaraiskosbusiness@gmail.com"
-        admin_user = User.query.filter_by(email=official_email).first()
-        password = os.environ.get("ADMIN_PASSWORD")
-        if not password:
-            password = getpass.getpass("Official admin password: ")
-        if len(password) < 12:
-            print("❌ ADMIN_PASSWORD must be at least 12 characters.")
+        # Check if admin already exists
+        admin_exists = User.query.filter_by(username="admin").first()
+        if admin_exists:
+            print("❌ Admin user 'admin' already exists.")
             return
-
-        if admin_user:
-            admin_user.is_admin = True
-            admin_user.password = generate_password_hash(password)
-            db.session.commit()
-            print("✅ Official admin account updated.")
-            return
-
+        
+        # Create admin user
         admin_user = User(
-            username="marioskaraiskos",
-            email=official_email,
-            password=generate_password_hash(password),
-            is_admin=True,
+            username="admin",
+            email="admin@museum.local",
+            password=generate_password_hash("admin123"),
+            is_admin=True
         )
         
         try:
             db.session.add(admin_user)
             db.session.commit()
-            print("✅ Official admin account created.")
-            print(f"   Username: {admin_user.username}")
-            print(f"   Email: {admin_user.email}")
+            print("✅ Admin user created successfully!")
+            print("   Username: admin")
+            print("   Email: admin@museum.local")
+            print("   Password: admin123")
+            print("\n⚠️  Change this password after first login!")
         except Exception as e:
             db.session.rollback()
             print(f"❌ Error creating admin user: {e}")
