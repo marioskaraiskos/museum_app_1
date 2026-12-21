@@ -237,7 +237,11 @@ def send_verification_email(recipient, username, verification_url):
         },
         timeout=10,
     )
-    response.raise_for_status()
+    if not response.ok:
+        error_details = response.text.strip() or "No response body"
+        raise RuntimeError(
+            f"SendGrid returned HTTP {response.status_code}: {error_details}"
+        )
 
 
 def build_verification_url(token):
